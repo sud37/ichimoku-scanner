@@ -82,6 +82,13 @@ D_CONDITIONS = [
 ]
 D_KEYS = [c[0] for c in D_CONDITIONS]
 
+# Latest breakouts: a chart event, separate from the backtested signals above. Uses the standard
+# 9/26/52 cloud on every timeframe, drawn like TradingView (a displacement of 26 plots 25 bars ahead).
+BO_DISP = DISP - 1
+BO_BASE = 5  # bars in a row that must have closed at or below the cloud top first
+BO_WINDOW = {"daily": 5, "weekly": 4, "monthly": 3}
+BO_VOL_N = {"daily": 20, "weekly": 20, "monthly": 12}
+
 
 def _mid(high: pd.Series, low: pd.Series, n: int) -> pd.Series:
     return (high.rolling(n).max() + low.rolling(n).min()) / 2
@@ -257,6 +264,44 @@ def evaluate_daily(daily: pd.DataFrame, mkt_ok: pd.Series, asof: pd.Timestamp) -
     return t
 
 
+def latest_breakout(bars: pd.DataFrame, tf: str) -> dict | None:
+    """Most recent close above the cloud within the timeframe's window, or None.
+
+    Counts whatever the cloud colour is; Chikou and cloud colour are reported, not required."""
+    ik = ichimoku(bars, disp=BO_DISP)
+    above = bars.Close > ik.top
+    base = (above.astype(int).shift(1).rolling(BO_BASE).sum() == 0) & ik.top.shift(BO_BASE).notna()
+    hits = np.flatnonzero((above & base).to_numpy()[-BO_WINDOW[tf]:])
+    if not len(hits):
+        return None
+    i = len(bars) - min(BO_WINDOW[tf], len(bars)) + int(hits[-1])
+    c, last = bars.Close.iloc[i], bars.Close.iloc[-1]
+    ck_top = ik.top.iloc[i - BO_DISP]
+    return {
+        "date": bars.index[i].strftime("%Y-%m-%d"), "ago": len(bars) - 1 - i,
+        "boClose": r2(c), "boTop": r2(ik.top.iloc[i]), "last": r2(last), "ret": r2((last / c - 1) * 100),
+        "volx": r2(bars.Volume.iloc[i] / bars.Volume.iloc[max(0, i - BO_VOL_N[tf] + 1): i + 1].mean()),
+        "chikou": bool(c > bars.Close.iloc[i - BO_DISP] and c > ck_top),
+        "green": bool(ik.a.iloc[i] > ik.b.iloc[i]), "future": bool(ik.a_raw.iloc[-1] > ik.b_raw.iloc[-1]),
+        "holding": bool(above.iloc[-1]), "top": r2(ik.top.iloc[-1]), "bot": r2(ik.bot.iloc[-1]),
+    }
+
+
+def breakouts(prices: dict[str, pd.DataFrame], names: dict[str, str], asof: pd.Timestamp, tf: str) -> list[dict]:
+    """Latest breakouts for one timeframe: still above the cloud first, then newest first."""
+    out = []
+    for sym, df in prices.items():
+        d = df.dropna(subset=["Close"])
+        d = d[d.index <= asof]
+        bars = d if tf == "daily" else resample(d, "W-FRI" if tf == "weekly" else "ME")
+        if len(bars) < SENKOU_B + BO_DISP + BO_BASE or (asof - bars.index[-1]).days > (0 if tf == "daily" else 10):
+            continue
+        b = latest_breakout(bars, tf)
+        if b:
+            out.append({"s": sym, "n": names.get(sym, sym), **b})
+    return sorted(out, key=lambda x: (not x["holding"], x["ago"], -(x["volx"] or 0), x["s"]))
+
+
 def last_completed_session(now: datetime | None = None) -> pd.Timestamp:
     """Today once the NSE has closed, otherwise yesterday (so a partial bar is never scanned)."""
     now = now or datetime.now(IST)
@@ -427,6 +472,7 @@ def main() -> int:
 
     wk = last_completed_friday()
     out["weekly"] = build({s: evaluate(df, wk) for s, df in prices.items()}, names, wk, "weekly")
+    out["weekly"]["breakouts"] = breakouts(prices, names, wk, "weekly")
 
     mo, day = last_completed_month(), last_completed_session()
     index_close = fetch_market()
@@ -434,6 +480,7 @@ def main() -> int:
         ok = market_ok(index_close, mo)
         out["monthly"] = build({s: evaluate_monthly(df, ok, mo) for s, df in prices.items()}, names, mo, "monthly")
         out["monthly"]["marketOk"] = bool(ok.iloc[-1])
+        out["monthly"]["breakouts"] = breakouts(prices, names, mo, "monthly")
         ic = index_close[index_close.index <= day]
         dok = ic > ic.rolling(D_MKT_N).mean()
         tables = {s: evaluate_daily(df, dok, day) for s, df in prices.items()}
@@ -441,6 +488,7 @@ def main() -> int:
         tables = {s: (t if t is not None and t.index[-1] == last else None) for s, t in tables.items()}
         out["daily"] = build(tables, names, last, "daily")
         out["daily"]["marketOk"] = bool(dok.iloc[-1])
+        out["daily"]["breakouts"] = breakouts(prices, names, last, "daily")
     else:  # keep the previous blocks rather than publish scans without the market gate
         print("Nifty 500 unavailable; monthly and daily scans not refreshed", file=sys.stderr)
         try:
@@ -454,7 +502,7 @@ def main() -> int:
     for tf in ("daily", "weekly", "monthly"):
         b = out[tf]
         if b:
-            print(f"{tf} to {b['periodEnding']}: {b['universe']} stocks, signals: {[s['s'] for s in b['stocks'] if s['signal']] or 'none'}")
+            print(f"{tf} to {b['periodEnding']}: {b['universe']} stocks, signals: {[s['s'] for s in b['stocks'] if s['signal']] or 'none'}, breakouts: {[x['s'] for x in b.get('breakouts', []) if x['holding']] or 'none'}")
     return 0
 
 
