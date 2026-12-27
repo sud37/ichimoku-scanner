@@ -63,6 +63,8 @@ input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visi
 .name{color:var(--muted);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .badge{font-size:11px;font-weight:700;border-radius:999px;padding:2px 8px;letter-spacing:.02em}
 .b-new{background:var(--accent);color:#04130d}
+.b-bo{background:var(--accent-soft);color:var(--accent);border:1px solid var(--accent)}
+.seg .cnt{display:inline-block;min-width:19px;margin-left:6px;padding:1px 6px;border-radius:999px;background:var(--accent-soft);color:var(--accent);font-size:12px;font-weight:700}
 .b-first{background:var(--warn-soft);color:var(--warn)}
 .b-on{background:var(--accent-soft);color:var(--accent)}
 .px{text-align:right;flex:0 0 auto}
@@ -209,9 +211,10 @@ const CFG = {
   },
 };
 const N = () => D.conditions.length;
+const breakingOut = k => ((ALL[k] || {}).breakouts || []).filter(b => b.holding);
 const agoText = n => n === 0 ? "this " + CFG[tf].bar : n + " " + CFG[tf].bar + (n > 1 ? "s" : "") + " ago";
 const TABS = [
-  { id: "bo", label: "Latest breakouts", note: () => "Price closed above the cloud in the last " + CFG[tf].boWindow + ", after at least 5 " + CFG[tf].bar + "s without a close above it. Newest first." },
+  { id: "bo", label: "Breaking out now", note: () => "Price closed above the cloud in the last " + CFG[tf].boWindow + ", after at least 5 " + CFG[tf].bar + "s without a close above it, and is still above it." },
   { id: "new", label: "New signals", f: s => s.signal, note: () => "All " + N() + " conditions became true this " + CFG[tf].bar + ". Plan: buy at " + CFG[tf].next + "." },
   { id: "on", label: "Setup active", f: s => s.setup && !s.signal, note: () => "All " + N() + " conditions still true, but the signal fired in an earlier " + CFG[tf].bar + "." },
   { id: "near", label: "One short", f: s => s.pass === N() - 1, note: () => (N() - 1) + " of " + N() + " conditions true. These can trigger next " + CFG[tf].bar + "." },
@@ -222,7 +225,7 @@ const TABS = [
 function renderTabs() {
   const box = $("#tabs"); box.textContent = "";
   for (const t of TABS) {
-    const n = t.id === "recent" ? D.recent.length : t.id === "bo" ? (D.breakouts || []).filter(b => b.holding).length : D.stocks.filter(t.f).length;
+    const n = t.id === "recent" ? D.recent.length : t.id === "bo" ? breakingOut(tf).length : D.stocks.filter(t.f).length;
     const b = el("button", "tab"); b.type = "button"; b.setAttribute("role", "tab");
     b.setAttribute("aria-selected", String(t.id === tab));
     b.append(el("span", "k num", String(n)), el("span", "l", t.label || CFG[tf].recent));
@@ -236,6 +239,7 @@ function stockCard(s) {
   const head = el("button", "head"); head.type = "button"; head.setAttribute("aria-expanded", "false");
   const id = el("div", "id");
   const sym = el("div", "sym"); sym.append(el("span", null, s.s));
+  if (breakingOut(tf).some(b => b.s === s.s)) sym.append(el("span", "badge b-bo", "BREAKING OUT"));
   if (s.signal) sym.append(el("span", "badge b-new", "NEW"));
   if (s.signal && s.first) sym.append(el("span", "badge b-first", "FIRST"));
   if (s.setup && !s.signal) sym.append(el("span", "badge b-on", "ACTIVE"));
@@ -300,9 +304,10 @@ function chartLink(sym) {
 }
 
 function breakoutCard(b) {
-  const card = el("div", "card" + (b.holding && b.ago === 0 ? " sig" : ""));
+  const card = el("div", "card" + (b.holding ? " sig" : ""));
   const head = el("button", "head"); head.type = "button"; head.setAttribute("aria-expanded", "false");
   const id = el("div", "id"), sym = el("div", "sym"); sym.append(el("span", null, b.s));
+  if (b.holding) sym.append(el("span", "badge b-bo", "BREAKING OUT"));
   if (b.ago === 0) sym.append(el("span", "badge b-new", "NEW"));
   if (b.chikou) sym.append(el("span", "badge b-on", "CHIKOU CLEAR"));
   if (!b.holding) sym.append(el("span", "st bad", "Fell back"));
@@ -326,8 +331,9 @@ function breakoutCard(b) {
 
 function renderBreakouts(list) {
   const all = D.breakouts || [], held = all.filter(b => b.holding), fell = all.filter(b => !b.holding);
+  list.append(el("h2", "wk", "Currently breaking out · " + tf));
   if (held.length) held.forEach(b => list.append(breakoutCard(b)));
-  else list.append(el("div", "empty", "No breakouts holding above the cloud from the last " + CFG[tf].boWindow + "."));
+  else list.append(el("div", "empty", "No stocks are breaking out on the " + tf + " chart right now."));
   if (fell.length) { list.append(el("h2", "wk", "Broke out, then fell back")); fell.forEach(b => list.append(breakoutCard(b))); }
 }
 
@@ -384,7 +390,7 @@ function setTf(next) {
   $("#rulesIntro").textContent = CFG[tf].intro;
   const fill = (id, rows) => { const t = $(id); t.textContent = ""; for (const [a, b] of rows) { const tr = el("tr"); tr.append(el("td", null, a), el("td", null, b)); t.append(tr); } };
   fill("#rulesTable", D.conditions.map(c => [c.label, c.desc]));
-  fill("#exitTable", [["Latest breakouts", "The first close above the standard 9 / 26 / 52 cloud, whatever the cloud colour, aligned to match TradingView. An early heads-up, not one of the backtested signals."], ...CFG[tf].exits]);
+  fill("#exitTable", [["Breaking out now", "The first close above the standard 9 / 26 / 52 cloud, whatever the cloud colour, aligned to match TradingView. An early heads-up, not one of the backtested signals."], ...CFG[tf].exits]);
   tab = "bo";
   try { localStorage.setItem("tf", tf); } catch (e) {}
   renderTabs(); render();
@@ -400,6 +406,11 @@ async function init() {
     return;
   }
   for (const k of ["daily", "monthly"]) if (!ALL[k]) $("#tf-" + k).disabled = true;
+  for (const k of ["daily", "weekly", "monthly"]) {
+    const n = breakingOut(k).length, c = el("span", "cnt num", String(n));
+    c.setAttribute("aria-label", n + " breaking out");
+    if (n) $("#tf-" + k).append(c);
+  }
   let saved = "weekly";
   try { saved = localStorage.getItem("tf") || "weekly"; } catch (e) {}
   setTf(ALL[saved] ? saved : "weekly");
